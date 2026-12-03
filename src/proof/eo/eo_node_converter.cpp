@@ -27,6 +27,7 @@
 #include "theory/builtin/generic_op.h"
 #include "theory/bv/theory_bv_utils.h"
 #include "theory/datatypes/datatypes_rewriter.h"
+#include "theory/datatypes/project_op.h"
 #include "theory/strings/theory_strings_utils.h"
 #include "theory/strings/word.h"
 #include "theory/uf/function_const.h"
@@ -179,13 +180,6 @@ Node EoNodeConverter::postConvert(Node n)
     return mkInternalApp(
         printer::smt2::Smt2Printer::smtKindString(k), args, tn);
   }
-  else if (k == Kind::SET_INSERT)
-  {
-    TypeNode tn = n.getType();
-    std::vector<Node> iargs(n.begin(), n.begin() + n.getNumChildren() - 1);
-    Node list = mkTypedList(iargs);
-    return mkInternalApp("set.insert", {list, n[n.getNumChildren() - 1]}, tn);
-  }
   else if (k == Kind::CONST_SEQUENCE)
   {
     if (!n.getConst<Sequence>().empty())
@@ -305,13 +299,32 @@ Node EoNodeConverter::postConvert(Node n)
   {
     return typeAsNode(n.getConst<SortToTerm>().getType());
   }
+  else if (k == Kind::TUPLE_PROJECT)
+  {
+    // ((_ tuple.project i1 ... in) t) is printed as
+    // (tuple.project (@list i1 ... in) t), and the empty projection
+    // (tuple.project t) as (tuple.project @list.nil t)
+    const std::vector<uint32_t>& indices =
+        n.getOperator().getConst<ProjectOp>().getIndices();
+    std::vector<Node> args;
+    for (uint32_t i : indices)
+    {
+      args.push_back(d_nm->mkConstInt(Rational(i)));
+    }
+    std::vector<Node> children;
+    children.push_back(mkList(args));
+    children.push_back(n[0]);
+    return mkInternalApp("tuple.project", children, n.getType());
+  }
   else if (GenericOp::isIndexedOperatorKind(k))
   {
     TypeNode tn = n.getType();
     // return app of?
     std::vector<Node> args =
         GenericOp::getIndicesForOperator(k, n.getOperator());
-    if (k == Kind::RELATION_GROUP || k == Kind::TABLE_GROUP)
+    if (k == Kind::RELATION_GROUP || k == Kind::TABLE_GROUP
+        || k == Kind::TABLE_AGGREGATE || k == Kind::TABLE_PROJECT
+        || k == Kind::TABLE_JOIN)
     {
       Node list = mkList(args);
       std::vector<Node> children;
@@ -417,8 +430,11 @@ size_t EoNodeConverter::getNumChildrenToProcessForClosure(Kind k) const
 
 Node EoNodeConverter::mkList(const std::vector<Node>& args)
 {
-  Assert(!args.empty());
   TypeNode tn = d_nm->booleanType();
+  if (args.empty())
+  {
+    return mkInternalSymbol("@list.nil", tn);
+  }
   // singleton lists are handled due to (@list x) ---> (@list x eo::nil)
   return mkInternalApp("@list", args, tn);
 }
@@ -702,6 +718,7 @@ bool EoNodeConverter::isHandledSkolemId(SkolemId id)
     case SkolemId::STRINGS_OCCUR_INDEX_RE:
     case SkolemId::STRINGS_DEQ_DIFF:
     case SkolemId::STRINGS_REPLACE_ALL_RESULT:
+    case SkolemId::STRINGS_REPLACE_RE_ALL_RESULT:
     case SkolemId::STRINGS_ITOS_RESULT:
     case SkolemId::STRINGS_STOI_RESULT:
     case SkolemId::STRINGS_STOI_NON_DIGIT:

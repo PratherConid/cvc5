@@ -45,7 +45,10 @@ elseif(CMAKE_HOST_SYSTEM_NAME STREQUAL "Windows")
   if(CMAKE_HOST_SYSTEM_PROCESSOR STREQUAL "x86_64"
       OR CMAKE_HOST_SYSTEM_PROCESSOR STREQUAL "AMD64")
     set(BUILD_TRIPLET "x86_64-w64-mingw32")
-  elseif(CMAKE_HOST_SYSTEM_PROCESSOR STREQUAL "aarch64")
+  elseif(CMAKE_HOST_SYSTEM_PROCESSOR STREQUAL "aarch64"
+      OR CMAKE_HOST_SYSTEM_PROCESSOR STREQUAL "ARM64")
+    # CMake derives the host processor on Windows from PROCESSOR_ARCHITECTURE,
+    # which reports "ARM64"; "aarch64" only shows up when uname is used.
     set(BUILD_TRIPLET "aarch64-w64-mingw32")
   endif()
 endif()
@@ -330,4 +333,27 @@ macro(update_rpath_macos dylibname)
     -DDYLIB_PATH=\${CMAKE_INSTALL_PREFIX}/${CMAKE_INSTALL_LIBDIR}/${dylibname}
     -DDEPS_BASE=${DEPS_BASE}
     -P ${PROJECT_SOURCE_DIR}/cmake/update_rpath_macos.cmake)")
+endmacro()
+
+# Remove the LTO bytecode from an installed static library that was built with
+# fat LTO objects (see "Use interprocedural optimization" in CMakeLists.txt).
+# Programs that link against the installed library then link against regular
+# object code, even when the GCC linker plugin is in use.
+macro(strip_lto_static_library target)
+  if(ENABLE_IPO AND NOT BUILD_SHARED_LIBS)
+    install(CODE "
+      set(lib \"\$ENV{DESTDIR}\${CMAKE_INSTALL_PREFIX}/${CMAKE_INSTALL_LIBDIR}/$<TARGET_FILE_NAME:${target}>\")
+      execute_process(COMMAND \"${CMAKE_OBJCOPY}\" --wildcard
+        -R \".gnu.lto_*\" -R \".gnu.debuglto_*\" \"\${lib}\"
+        RESULT_VARIABLE res)
+      if(NOT res EQUAL 0)
+        message(FATAL_ERROR \"Could not remove LTO bytecode from \${lib}\")
+      endif()
+      # objcopy succeeds even if no section matches, so check the result.
+      execute_process(COMMAND \"${CMAKE_OBJDUMP}\" -h \"\${lib}\"
+        OUTPUT_VARIABLE out RESULT_VARIABLE res)
+      if(NOT res EQUAL 0 OR out MATCHES \"\\\\.gnu\\\\.(debug)?lto_\")
+        message(FATAL_ERROR \"LTO bytecode left in \${lib}\")
+      endif()")
+  endif()
 endmacro()

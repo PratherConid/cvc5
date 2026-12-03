@@ -221,11 +221,23 @@ class Op(Enum):
     SET_SUBSET = ('set.subset', 'SET_SUBSET')
     SET_MEMBER = ('set.member', 'SET_MEMBER')
     SET_SINGLETON = ('set.singleton', 'SET_SINGLETON')
+    SET_INSERT = ('set.insert', 'SET_INSERT')
     SET_CHOOSE = ('set.choose', 'SET_CHOOSE')
     SET_CARD = ('set.card', 'SET_CARD')
     SET_IS_EMPTY = ('set.is_empty', 'SET_IS_EMPTY')
     SET_IS_SINGLETON = ('set.is_singleton', 'SET_IS_SINGLETON')
     SET_EMPTY_OF_TYPE = ('@set.empty_of_type', 'SET_EMPTY_OF_TYPE')
+
+    ###########################################################################
+    # Bags
+    ###########################################################################
+
+    BAG_MEMBER = ('bag.member', 'BAG_MEMBER')
+    BAG_MAKE = ('bag', 'BAG_MAKE')
+    BAG_COUNT = ('bag.count', 'BAG_COUNT')
+    BAG_SUBBAG = ('bag.subbag', 'BAG_SUBBAG')
+    BAG_DIFFERENCE_SUBTRACT = ('bag.difference_subtract', 'BAG_DIFFERENCE_SUBTRACT')
+    BAG_EMPTY_OF_TYPE = ('@bag.empty_of_type', 'BAG_EMPTY_OF_TYPE')
 
 
 class BaseSort(Enum):
@@ -239,6 +251,7 @@ class BaseSort(Enum):
     AbsBitVec = auto()
     AbsSeq = auto()
     AbsSet = auto()
+    AbsBag = auto()
     AbsAbs = auto()
 
 

@@ -35,8 +35,11 @@ class TestPropWhiteCadicalPropagator : public TestInternal
     d_stats.reset(new StatisticsRegistry());
     d_context.reset(new context::Context());
     d_solver.reset(new CaDiCaL::Solver());
-    d_prop.reset(
-        new CadicalPropagator(nullptr, d_context.get(), *d_solver, *d_stats));
+    // Note the propagator is built without a theory proxy and without a node
+    // manager: both are only used when producing SAT proofs, which the last
+    // argument disables.
+    d_prop.reset(new CadicalPropagator(
+        nullptr, d_context.get(), nullptr, *d_solver, *d_stats, false));
     // Observed variables require a connected external propagator.
     d_solver->connect_external_propagator(d_prop.get());
 
@@ -111,7 +114,7 @@ TEST_F(TestPropWhiteCadicalPropagator, learned_clause_uses_max_intro_level)
   // the current level's (5), so it survives popping level 2.
   d_prop->in_search(true);
   SatClause clause{SatLiteral(4)};  // variable 4 was introduced at level 1
-  d_prop->add_clause(clause);
+  d_prop->add_clause(clause, false);
   EXPECT_EQ(nextClause(),
             (std::vector<int>{toCadicalLit(SatLiteral(3)),
                               toCadicalLit(SatLiteral(4))}));
@@ -122,7 +125,7 @@ TEST_F(TestPropWhiteCadicalPropagator, learned_clause_takes_max_over_literals)
   // max over several literals: {1 (level 0), 4 (level 1)} -> level 1 -> 3.
   d_prop->in_search(true);
   SatClause clause{SatLiteral(1), SatLiteral(4)};
-  d_prop->add_clause(clause);
+  d_prop->add_clause(clause, false);
   EXPECT_EQ(nextClause(),
             (std::vector<int>{toCadicalLit(SatLiteral(3)),
                               toCadicalLit(SatLiteral(1)),
@@ -135,7 +138,7 @@ TEST_F(TestPropWhiteCadicalPropagator, learned_clause_over_base_level)
   // must not get any activation literal, even at user level 2.
   d_prop->in_search(true);
   SatClause clause{SatLiteral(1), SatLiteral(2)};
-  d_prop->add_clause(clause);
+  d_prop->add_clause(clause, false);
   EXPECT_EQ(nextClause(),
             (std::vector<int>{toCadicalLit(SatLiteral(1)),
                               toCadicalLit(SatLiteral(2))}));

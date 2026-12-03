@@ -354,7 +354,13 @@ Node OperatorElim::eliminateOperators(NodeManager* nm,
                      {nm->mkNode(Kind::BOUND_VAR_LIST, x), nm->mkNode(k, x)});
       Node fun = sm->mkSkolemFunction(SkolemId::TRANSCENDENTAL_PURIFY, lam);
       // Make (@TRANSCENDENTAL_PURIFY t), where t is node[0]
-      Node var = nm->mkNode(Kind::APPLY_UF, fun, node[0]);
+      Node app = nm->mkNode(Kind::APPLY_UF, fun, node[0]);
+      // We use the purification of node so that each application has its own
+      // skolem for the skolem lemma below. Notice that fun is shared by all
+      // applications of the same operator, and a skolem may only have one
+      // definition. We purify node rather than app so that the equality
+      // between var and app added below is not trivial up to purification.
+      Node var = sm->mkPurifySkolem(node);
       Node lem;
       if (k == Kind::SQRT)
       {
@@ -364,9 +370,10 @@ Node OperatorElim::eliminateOperators(NodeManager* nm,
 
         // (sqrt x) reduces to:
         // (=> (>= x 0.0) (and (>= y 0.0) (= (* y y) x))
-        // where y is (@TRANSCENDENTAL_PURIFY x).
+        // where y is the purification of (sqrt x).
         //
-        // This makes sure that the reduction still behaves like a function,
+        // The equality between y and (@TRANSCENDENTAL_PURIFY x) added below
+        // makes sure that the reduction still behaves like a function,
         // otherwise the reduction of (x = -1) ^ (sqrt(x) != sqrt(-1)) would be
         // satisfiable.
         lem = nm->mkNode(Kind::IMPLIES,
@@ -378,40 +385,64 @@ Node OperatorElim::eliminateOperators(NodeManager* nm,
         Node pi = mkPi(nm);
 
         // range of the skolem
-        Node rlem;
+        //   arcsine:      -pi/2 <= var <= pi/2
+        //   arctangent:   -pi/2 <  var <  pi/2
+        //   arccosecant:  -pi/2 <= var <= pi/2, var != 0
+        //   arccosine:        0 <= var <= pi
+        //   arccotangent:     0 <  var <  pi
+        //   arcsecant:        0 <= var <= pi, var != pi/2
+        // Note the endpoints are included for arcsine, arccosine, arccosecant
+        // and arcsecant since e.g. arcsin(-1) = -pi/2 and arcsec(-1) = pi.
+        // The excluded points are those where the function whose inverse we
+        // are computing is undefined, e.g. tan(pi/2) or csc(0).
+        Node zero = nm->mkConstReal(Rational(0));
+        Node half = nm->mkConstReal(Rational(1) / Rational(2));
+        Node pi2 = nm->mkNode(Kind::MULT, half, pi);
+        Node lb;
+        Node ub;
+        Node excl;
         if (k == Kind::ARCSINE || k == Kind::ARCTANGENT
             || k == Kind::ARCCOSECANT)
         {
-          Node half = nm->mkConstReal(Rational(1) / Rational(2));
-          Node pi2 = nm->mkNode(Kind::MULT, half, pi);
-          Node npi2 =
-              nm->mkNode(Kind::MULT, nm->mkConstReal(Rational(-1)), pi2);
-          // -pi/2 < var <= pi/2
-          rlem = nm->mkNode(Kind::AND,
-                            {nm->mkNode(Kind::LT, npi2, var),
-                             nm->mkNode(Kind::LEQ, var, pi2)});
+          lb = nm->mkNode(Kind::MULT, nm->mkConstReal(Rational(-1)), pi2);
+          ub = pi2;
+          excl = zero;
         }
         else
         {
-          // 0 <= var < pi
-          rlem = nm->mkNode(
-              Kind::AND,
-              {nm->mkNode(Kind::LEQ, nm->mkConstReal(Rational(0)), var),
-               nm->mkNode(Kind::LT, var, pi)});
+          lb = zero;
+          ub = pi;
+          excl = pi2;
         }
-        Node cond;
-        if (k == Kind::ARCSINE || k == Kind::ARCCOSINE || k == Kind::ARCSECANT
-            || k == Kind::ARCCOSECANT)
+        Kind bk = (k == Kind::ARCTANGENT || k == Kind::ARCCOTANGENT)
+                      ? Kind::LT
+                      : Kind::LEQ;
+        std::vector<Node> rconj;
+        rconj.push_back(nm->mkNode(bk, lb, var));
+        rconj.push_back(nm->mkNode(bk, var, ub));
+        if (k == Kind::ARCCOSECANT || k == Kind::ARCSECANT)
         {
-          // -1 <= x <= 1
-          cond = nm->mkNode(
-              Kind::AND,
-              {nm->mkNode(Kind::GEQ, node[0], nm->mkConstReal(Rational(-1))),
-               nm->mkNode(Kind::LEQ, node[0], nm->mkConstReal(Rational(1)))});
-          if (k == Kind::ARCSECANT || k == Kind::ARCCOSECANT)
-          {
-            cond = cond.notNode();
-          }
+          rconj.push_back(var.eqNode(excl).notNode());
+        }
+        Node rlem = nm->mkNode(Kind::AND, rconj);
+        // domain of the function
+        //   arcsine, arccosine:      -1 <= x <= 1
+        //   arcsecant, arccosecant:  x <= -1 or x >= 1
+        //   otherwise:               all reals
+        Node cond;
+        Node one = nm->mkConstReal(Rational(1));
+        Node negOne = nm->mkConstReal(Rational(-1));
+        if (k == Kind::ARCSINE || k == Kind::ARCCOSINE)
+        {
+          cond = nm->mkNode(Kind::AND,
+                            {nm->mkNode(Kind::GEQ, node[0], negOne),
+                             nm->mkNode(Kind::LEQ, node[0], one)});
+        }
+        else if (k == Kind::ARCSECANT || k == Kind::ARCCOSECANT)
+        {
+          cond = nm->mkNode(Kind::OR,
+                            {nm->mkNode(Kind::LEQ, node[0], negOne),
+                             nm->mkNode(Kind::GEQ, node[0], one)});
         }
 
         Kind rk;
@@ -431,12 +462,14 @@ Node OperatorElim::eliminateOperators(NodeManager* nm,
         {
           lem = nm->mkNode(Kind::IMPLIES, cond, lem);
         }
-        Trace("arith-op-elim")
-            << "Elimination lemma " << lem << " for " << node << std::endl;
       }
       Assert(!lem.isNull());
-      // the skolem lemma is for the function
-      lems.emplace_back(lem, fun);
+      // relate the purification skolem to the application of the function
+      lem = nm->mkNode(Kind::AND, var.eqNode(app), lem);
+      Trace("arith-op-elim")
+          << "Elimination lemma " << lem << " for " << node << std::endl;
+      // the skolem lemma is for the purification skolem
+      lems.emplace_back(lem, var);
       return var;
     }
     case Kind::REAL_ALGEBRAIC_NUMBER:

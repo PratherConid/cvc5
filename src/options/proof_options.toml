@@ -15,9 +15,6 @@ name   = "Proof"
 [[option.mode.DOT]]
   name       = "dot"
   help       = "Output DOT proof"
-[[option.mode.LFSC]]
-  name       = "lfsc"
-  help       = "Output LFSC proof"
 [[option.mode.ALETHE]]
   name       = "alethe"
   help       = "Output Alethe proof"
@@ -32,6 +29,14 @@ name   = "Proof"
   type       = "bool"
   default    = "false"
   help       = "Print conclusion of proof steps when printing AST"
+
+[[option]]
+  name       = "proofAnnotateTheoryLemmas"
+  category   = "expert"
+  long       = "proof-annotate-theory-lemmas"
+  type       = "bool"
+  default    = "false"
+  help       = "Wrap asserted theory lemma proofs in ANNOTATE steps"
 
 [[option]]
   name       = "proofDagGlobal"
@@ -208,20 +213,12 @@ name   = "Proof"
   help       = "Check proof steps for satisfiability, for refutation soundness testing. Note this checks only steps for non-core proof rules"
 
 [[option]]
-  name       = "lfscExpandTrust"
+  name       = "proofDefineFunQuant"
   category   = "expert"
-  long       = "lfsc-expand-trust"
+  long       = "proof-define-fun-quant"
   type       = "bool"
-  default    = "false"
-  help       = "Print the children of trusted proof steps"
-
-[[option]]
-  name       = "lfscFlatten"
-  category   = "expert"
-  long       = "lfsc-flatten"
-  type       = "bool"
-  default    = "false"
-  help       = "Flatten steps in the LFSC proof"
+  default    = "true"
+  help       = "In proofs for logics that are not higher-order, justify function definitions (define-fun) by the quantified formula forall x. (f x) = t, whose instances justify expanding applications of f"
 
 [[option]]
   name       = "proofPrintReference"

@@ -28,11 +28,14 @@
 #include "printer/printer.h"
 #include "printer/smt2/smt2_printer.h"
 #include "proof/eo/eo_dependent_type_converter.h"
+#include "proof/proof_node_algorithm.h"
 #include "proof/proof_node_to_sexpr.h"
 #include "rewriter/rewrite_db.h"
 #include "smt/print_benchmark.h"
 #include "theory/builtin/generic_op.h"
+#include "theory/strings/regexp_entail.h"
 #include "theory/strings/theory_strings_utils.h"
+#include "theory/strings/word.h"
 #include "theory/theory.h"
 #include "util/string.h"
 
@@ -150,6 +153,7 @@ bool EoPrinter::isHandled(const Options& opts, const ProofNode* pfn)
     case ProofRule::SKOLEM_INTRO:
     case ProofRule::SETS_SINGLETON_INJ:
     case ProofRule::SETS_EXT:
+    case ProofRule::SETS_CHOOSE_MEMBER:
     case ProofRule::CONCAT_EQ:
     case ProofRule::CONCAT_UNIFY:
     case ProofRule::CONCAT_CSPLIT:
@@ -168,6 +172,7 @@ bool EoPrinter::isHandled(const Options& opts, const ProofNode* pfn)
     case ProofRule::STRING_DECOMPOSE:
     case ProofRule::STRING_EXT:
     case ProofRule::DT_SPLIT:
+    case ProofRule::DT_INST:
     case ProofRule::ITE_EQ:
     case ProofRule::INSTANTIATE:
     case ProofRule::SKOLEMIZE:
@@ -175,6 +180,7 @@ bool EoPrinter::isHandled(const Options& opts, const ProofNode* pfn)
     case ProofRule::QUANT_VAR_REORDERING:
     case ProofRule::ENCODE_EQ_INTRO:
     case ProofRule::HO_APP_ENCODE:
+    case ProofRule::UBV_TO_INT_RANGE:
     case ProofRule::BV_EAGER_ATOM:
     case ProofRule::ACI_NORM:
     case ProofRule::ABSORB:
@@ -183,6 +189,7 @@ bool EoPrinter::isHandled(const Options& opts, const ProofNode* pfn)
     case ProofRule::BV_POLY_NORM:
     case ProofRule::BV_POLY_NORM_EQ:
     case ProofRule::EXISTS_STRING_LENGTH:
+    case ProofRule::ANNOTATE:
     case ProofRule::DSL_REWRITE: return true;
     case ProofRule::BV_BITBLAST_STEP:
     {
@@ -191,7 +198,7 @@ bool EoPrinter::isHandled(const Options& opts, const ProofNode* pfn)
     break;
     case ProofRule::THEORY_REWRITE:
     {
-      ProofRewriteRule id;
+      ProofRewriteRule id = ProofRewriteRule::NONE;
       rewriter::getRewriteRule(pfn->getArguments()[0], id);
       return isHandledTheoryRewrite(opts, id, pfn->getArguments()[1]);
     }
@@ -242,8 +249,8 @@ bool EoPrinter::isHandled(const Options& opts, const ProofNode* pfn)
       Kind k = pargs[0].getKind();
       if (k == Kind::STRING_TO_CODE || k == Kind::STRING_FROM_CODE)
       {
-        // must use standard alphabet size
-        return opts.strings.stringsAlphaCard == String::num_codes();
+        // depends on the alphabet size
+        return isAlphaCardSupported(opts);
       }
       return k == Kind::STRING_CONTAINS || k == Kind::STRING_INDEXOF
              || k == Kind::STRING_INDEXOF_RE || k == Kind::STRING_IN_REGEXP
@@ -255,6 +262,12 @@ bool EoPrinter::isHandled(const Options& opts, const ProofNode* pfn)
     {
       if (canEvaluate(pargs[0]))
       {
+        // the evaluation of str.from_code depends on the alphabet size
+        if (!isAlphaCardSupported(opts)
+            && expr::hasSubtermKind(Kind::STRING_FROM_CODE, pargs[0]))
+        {
+          return false;
+        }
         Trace("eo-printer-debug") << "Can evaluate " << pargs[0] << std::endl;
         return true;
       }
@@ -281,8 +294,18 @@ bool EoPrinter::isHandled(const Options& opts, const ProofNode* pfn)
     case ProofRule::ARITH_TRANS_SINE_TANGENT_PI:
     case ProofRule::SETS_FILTER_UP:
     case ProofRule::SETS_FILTER_DOWN:
+    case ProofRule::BAGS_COUNT_NON_NEG:
+    case ProofRule::BAGS_COUNT_DEF:
+    case ProofRule::BAGS_MAKE_SPLIT:
+    case ProofRule::BAGS_EXT:
+    case ProofRule::BAGS_FILTER_UP:
+    case ProofRule::BAGS_FILTER_DOWN:
+    case ProofRule::BAGS_MAP_UP:
+    case ProofRule::BAGS_MAP_UP_INJECTIVE:
+    case ProofRule::BAGS_MAP_DOWN_INJECTIVE:
     {
       // only supported in unrestricted builds
+      // (bags is an expert theory, see proofs/eo/cpc/expert/rules/Bags.eo)
       if (opts.base.safeMode == options::SafeMode::UNRESTRICTED)
       {
         return true;
@@ -305,14 +328,12 @@ bool EoPrinter::isHandledTheoryRewrite(const Options& opts,
     case ProofRewriteRule::DISTINCT_CARD_CONFLICT:
     case ProofRewriteRule::DISTINCT_TRUE:
     case ProofRewriteRule::DISTINCT_FALSE:
-    case ProofRewriteRule::BETA_REDUCE:
     case ProofRewriteRule::UBV_TO_INT_ELIM:
     case ProofRewriteRule::INT_TO_BV_ELIM:
     case ProofRewriteRule::ARITH_STRING_PRED_ENTAIL:
     case ProofRewriteRule::ARITH_STRING_PRED_SAFE_APPROX:
     case ProofRewriteRule::EXISTS_ELIM:
     case ProofRewriteRule::QUANT_UNUSED_VARS:
-    case ProofRewriteRule::DT_INST:
     case ProofRewriteRule::DT_COLLAPSE_SELECTOR:
     case ProofRewriteRule::DT_COLLAPSE_TESTER:
     case ProofRewriteRule::DT_COLLAPSE_TESTER_SINGLETON:
@@ -330,7 +351,6 @@ bool EoPrinter::isHandledTheoryRewrite(const Options& opts,
     case ProofRewriteRule::RE_LOOP_ELIM:
     case ProofRewriteRule::RE_EQ_ELIM:
     case ProofRewriteRule::SETS_EVAL_OP:
-    case ProofRewriteRule::SETS_INSERT_ELIM:
     case ProofRewriteRule::STR_IN_RE_CONCAT_STAR_CHAR:
     case ProofRewriteRule::STR_IN_RE_SIGMA:
     case ProofRewriteRule::STR_IN_RE_SIGMA_STAR:
@@ -351,11 +371,30 @@ bool EoPrinter::isHandledTheoryRewrite(const Options& opts,
     case ProofRewriteRule::STR_CTN_MULTISET_SUBSET:
     case ProofRewriteRule::SEQ_EVAL_OP: return true;
     case ProofRewriteRule::STR_IN_RE_EVAL:
+    {
       Assert(n[0].getKind() == Kind::STRING_IN_REGEXP && n[0][0].isConst());
+      if (theory::strings::Word::isEmpty(n[0][0]))
+      {
+        // If the string is empty, the signature only requires determining
+        // whether the regular expression is nullable, which does not require
+        // it to be evaluatable.
+        bool res;
+        return theory::strings::RegExpEntail::isNullable(n[0][1], res);
+      }
       return canEvaluateRegExp(n[0][1]);
+    }
     case ProofRewriteRule::ARITH_POW_ELIM:
     case ProofRewriteRule::ARRAYS_SELECT_CONST:
+    case ProofRewriteRule::BETA_REDUCE:
     case ProofRewriteRule::LAMBDA_ELIM:
+    // bags is an expert theory
+    case ProofRewriteRule::BAGS_TABLE_PROJECT_ELIM:
+    // tuple.project is in the expert signature
+    case ProofRewriteRule::DT_TUPLE_PROJECT_ELIM:
+    // nullables are in the expert signature
+    case ProofRewriteRule::DT_NULLABLE_LIFT_ELIM:
+    case ProofRewriteRule::DT_NULLABLE_LIFT_NULL:
+    case ProofRewriteRule::DT_NULLABLE_LIFT_SOME:
       // only supported in unrestricted builds
       if (opts.base.safeMode == options::SafeMode::UNRESTRICTED)
       {
@@ -408,6 +447,13 @@ bool EoPrinter::isHandledBitblastStep(const Node& eq)
       break;
   }
   return false;
+}
+
+bool EoPrinter::isAlphaCardSupported(const Options& opts)
+{
+  // the minimum maximum code point supported by Ethos is 127
+  return opts.strings.stringsAlphaCard >= 128
+         && opts.strings.stringsAlphaCard <= String::num_codes();
 }
 
 bool EoPrinter::canEvaluate(Node n)
@@ -636,7 +682,7 @@ std::string EoPrinter::getRuleName(const ProofNode* pfn) const
   ProofRule r = pfn->getRule();
   if (r == ProofRule::DSL_REWRITE)
   {
-    ProofRewriteRule id;
+    ProofRewriteRule id = ProofRewriteRule::NONE;
     rewriter::getRewriteRule(pfn->getArguments()[0], id);
     std::stringstream ss;
     ss << id;
@@ -644,7 +690,7 @@ std::string EoPrinter::getRuleName(const ProofNode* pfn) const
   }
   else if (r == ProofRule::THEORY_REWRITE)
   {
-    ProofRewriteRule id;
+    ProofRewriteRule id = ProofRewriteRule::NONE;
     rewriter::getRewriteRule(pfn->getArguments()[0], id);
     std::stringstream ss;
     ss << id;
@@ -859,6 +905,8 @@ void EoPrinter::print(EoPrintChannelOut& aout,
   std::ostream& out = aout.getOStream();
   Assert(d_pletMap.empty());
   d_pfIdCounter = 0;
+  d_topAssumps.clear();
+  d_caMap.clear();
 
   const ProofNode* ascope = nullptr;
   const ProofNode* dscope = nullptr;
@@ -920,15 +968,15 @@ void EoPrinter::print(EoPrintChannelOut& aout,
       // [3] print proof-level term bindings
       printLetList(out, d_lbind);
     }
-    // [4] print (unique) assumptions, including definitions
-    std::unordered_set<Node> processed;
+    // [4] print (unique) assumptions, including definitions, which are the
+    // top-level assumptions of the proof body
+    d_topAssumps.clear();
     for (const Node& n : assertions)
     {
-      if (processed.find(n) != processed.end())
+      if (!d_topAssumps.insert(n).second)
       {
         continue;
       }
-      processed.insert(n);
       size_t id = allocateAssumeId(n, wasAlloc);
       Node nc = d_tproc.convert(n);
       ao->printAssume(nc, id, false);
@@ -940,26 +988,80 @@ void EoPrinter::print(EoPrintChannelOut& aout,
         // skip define-fun-rec?
         continue;
       }
-      if (processed.find(n) != processed.end())
+      if (!d_topAssumps.insert(n).second)
       {
         continue;
       }
-      processed.insert(n);
-      // define-fun are HO equalities that can be proven by refl
       size_t id = allocateAssumeId(n, wasAlloc);
       Node f = d_tproc.convert(n[0]);
       Node lam = d_tproc.convert(n[1]);
+      if (options().proof.proofPrintReference)
+      {
+        // The definitions are not printed above. In the reference file, they
+        // are assertions over declared symbols.
+        ao->printAssume(f.eqNode(lam), id, false);
+        continue;
+      }
+      // define-fun are HO equalities that can be proven by refl
       ao->printStep("refl", f.eqNode(lam), id, {}, {lam});
     }
     // [5] print proof body
     printProofInternal(ao, pnBody, i == 1);
   }
+  // [6] If the body of the proof is an assumption, then no step was printed
+  // for it above and the proof would end with an assume command. We print a
+  // dummy step here so that the proof always ends with a step.
+  if (pnBody->getRule() == ProofRule::ASSUME)
+  {
+    printAssumeBodyStep(aout, pnBody);
+  }
+}
+
+void EoPrinter::printAssumeBodyStep(EoPrintChannelOut& aout,
+                                    const ProofNode* pn)
+{
+  Assert(pn->getRule() == ProofRule::ASSUME);
+  // The body of the proof is an assumption. This is the case e.g. if false is
+  // one of the input assertions, in which case the proof of false is the
+  // assumption of false itself. Since we require that proofs end with a step
+  // and not an assume command, we print a dummy derivation of the assumed
+  // formula F from the assumption of F:
+  //
+  //                            ------------- refl
+  //   @p_a: F                  @p_r: (= F F)
+  //  ------------------------------------------ eq_resolve
+  //   @p_c: F
+  Node f = d_tproc.convert(pn->getResult());
+  bool wasAlloc = false;
+  size_t aid = allocateAssumeId(pn->getResult(), wasAlloc);
+  if (wasAlloc)
+  {
+    // Print the assumption if it was not printed above, which should only
+    // happen if we are not printing the proof within a scope.
+    aout.printAssume(f, aid, false);
+  }
+  d_pfIdCounter++;
+  size_t rid = d_pfIdCounter;
+  aout.printStep("refl", f.eqNode(f), rid, {}, {f});
+  d_pfIdCounter++;
+  aout.printStep("eq_resolve", f, d_pfIdCounter, {aid, rid}, {});
+  // Note that F is not necessarily false here, since this method applies to
+  // any proof whose body is an assumption, e.g. the preprocessed input proof
+  // printed when proof logging. The dummy step is unnecessary in that case,
+  // but harmless.
 }
 
 void EoPrinter::printNext(EoPrintChannelOut& aout,
                           std::shared_ptr<ProofNode> pfn)
 {
   const ProofNode* pnBody = pfn.get();
+  // the proof nodes may differ from previous calls
+  d_caMap.clear();
+  // Note that d_topAssumps is intentionally not reset here. It contains the
+  // assumptions of the last call to print (e.g. the preprocessed input
+  // assertions when proof logging), which remain in scope for the proofs
+  // printed by this method. If print was not called, it is empty and no
+  // subproof depending on assumptions is hoisted.
   // print with letification
   printProofInternal(&d_eletify, pnBody, false);
   // print the new let bindings
@@ -983,6 +1085,9 @@ void EoPrinter::printProofInternal(EoPrintChannel* out,
   context::CDHashMap<const ProofNode*, bool> processingChildren(&d_passumeCtx);
   // helper iterators
   context::CDHashMap<const ProofNode*, bool>::iterator pit;
+  // The SCOPE proofs whose closed subproofs we have processed, see
+  // getClosedSubproofs.
+  context::CDHashSet<const ProofNode*> hoisted(&d_passumeCtx);
   const ProofNode* cur;
   visit.push_back(pn);
   do
@@ -1002,6 +1107,28 @@ void EoPrinter::printProofInternal(EoPrintChannel* out,
         // ignore
         visit.pop_back();
         continue;
+      }
+      if (r == ProofRule::SCOPE && hoisted.find(cur) == hoisted.end())
+      {
+        // Process the closed subproofs of the body of the scope beforehand,
+        // so that they are printed outside of the scope and can be shared.
+        hoisted.insert(cur);
+        std::vector<const ProofNode*> pfs;
+        getClosedSubproofs(cur->getChildren()[0].get(), pfs);
+        bool hasHoisted = false;
+        for (const ProofNode* p : pfs)
+        {
+          // skip those already processed in this traversal
+          if (processingChildren.find(p) == processingChildren.end())
+          {
+            visit.push_back(p);
+            hasHoisted = true;
+          }
+        }
+        if (hasHoisted)
+        {
+          continue;
+        }
       }
       // print preorder traversal
       printStepPre(out, cur);
@@ -1026,6 +1153,38 @@ void EoPrinter::printProofInternal(EoPrintChannel* out,
       {
         d_alreadyPrinted.insert(cur);
       }
+    }
+  } while (!visit.empty());
+}
+
+void EoPrinter::getClosedSubproofs(const ProofNode* pn,
+                                   std::vector<const ProofNode*>& pfs)
+{
+  std::unordered_set<const ProofNode*> visited;
+  std::vector<const ProofNode*> visit;
+  std::vector<std::shared_ptr<ProofNode>> children;
+  const ProofNode* cur;
+  visit.push_back(pn);
+  do
+  {
+    cur = visit.back();
+    visit.pop_back();
+    if (cur->getRule() == ProofRule::ASSUME || !visited.insert(cur).second
+        || d_alreadyPrinted.find(cur) != d_alreadyPrinted.end())
+    {
+      continue;
+    }
+    // closed if all of its free assumptions are top-level assumptions
+    if (!expr::containsAssumption(cur, d_caMap, d_topAssumps))
+    {
+      pfs.push_back(cur);
+      continue;
+    }
+    children.clear();
+    getChildrenFromProofRule(cur, children);
+    for (const std::shared_ptr<ProofNode>& c : children)
+    {
+      visit.push_back(c.get());
     }
   } while (!visit.empty());
 }
@@ -1237,7 +1396,7 @@ void EoPrinter::printStepPost(EoPrintChannel* out, const ProofNode* pn)
       ss << pn->getRule();
       if (pn->getRule() == ProofRule::THEORY_REWRITE)
       {
-        ProofRewriteRule prid;
+        ProofRewriteRule prid = ProofRewriteRule::NONE;
         rewriter::getRewriteRule(pn->getArguments()[0], prid);
         ss << " (" << prid << ")";
       }
@@ -1259,6 +1418,12 @@ void EoPrinter::printStepPost(EoPrintChannel* out, const ProofNode* pn)
                         premises,
                         pn->getArguments(),
                         conclusion);
+    return;
+  }
+  if (r == ProofRule::ANNOTATE)
+  {
+    Assert(premises.size() == 1);
+    d_pletMap[pn] = premises[0];
     return;
   }
   std::string rname = getRuleName(pn);

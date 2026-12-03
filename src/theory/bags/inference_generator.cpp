@@ -24,6 +24,7 @@
 #include "theory/datatypes/tuple_utils.h"
 #include "theory/quantifiers/fmf/bounded_integers.h"
 #include "theory/uf/equality_engine.h"
+#include "theory/uf/function_const.h"
 #include "util/rational.h"
 
 using namespace cvc5::internal::kind;
@@ -33,10 +34,14 @@ namespace cvc5::internal {
 namespace theory {
 namespace bags {
 
-InferenceGenerator::InferenceGenerator(NodeManager* nm,
+InferenceGenerator::InferenceGenerator(Env& env,
                                        SolverState* state,
                                        InferenceManager* im)
-    : d_nm(nm), d_sm(d_nm->getSkolemManager()), d_state(state), d_im(im)
+    : EnvObj(env),
+      d_nm(env.getNodeManager()),
+      d_sm(d_nm->getSkolemManager()),
+      d_state(state),
+      d_im(im)
 {
   d_true = d_nm->mkConst(true);
   d_zero = d_nm->mkConstInt(Rational(0));
@@ -63,7 +68,7 @@ void InferenceGenerator::registerCardinalityTerm(Node n)
   Node premise = n[0].eqNode(bag);
   Node conclusion = skolem.eqNode(n);
   Node lemma = premise.notNode().orNode(conclusion);
-  d_im->addPendingLemma(lemma, InferenceId::BAGS_SKOLEM);
+  d_im->addPendingLemmaWithProof(lemma, InferenceId::BAGS_SKOLEM);
 }
 
 InferInfo InferenceGenerator::nonNegativeCount(Node n, Node e)
@@ -94,16 +99,8 @@ InferInfo InferenceGenerator::bagMake(Node n)
    *   (and (<  c 1) (= (bag x c) (as bag.empty (Bag E))))
    *   (and (>= c 1) (not (= (bag x c) (as bag.empty (Bag E))))
    */
-  Node x = n[0];
-  Node c = n[1];
   InferInfo inferInfo(d_im, InferenceId::BAGS_BAG_MAKE_SPLIT);
-  Node empty = d_nm->mkConst(EmptyBag(n.getType()));
-  Node equal = d_nm->mkNode(Kind::EQUAL, n, empty);
-  Node geq = d_nm->mkNode(Kind::GEQ, c, d_one);
-  Node isEmpty = geq.notNode().andNode(equal);
-  Node isNotEmpty = geq.andNode(equal.notNode());
-  Node orNode = isEmpty.orNode(isNotEmpty);
-  inferInfo.d_conclusion = orNode;
+  inferInfo.d_conclusion = BagsUtils::mkBagMakeSplit(d_nm, n);
   return inferInfo;
 }
 
@@ -113,23 +110,9 @@ InferInfo InferenceGenerator::bagMake(Node n, Node e)
   AssertEqual(e.getType(), n.getType().getBagElementType());
 
   /*
-   * (ite (and (= e x) (>= c 1))
-   *   (= (bag.count e skolem) c)
-   *   (= (bag.count e skolem) 0))
+   * (= (bag.count e skolem) (ite (and (= e x) (>= c 1)) c 0))
    */
-  Node x = n[0];
-  Node c = n[1];
-  InferInfo inferInfo(d_im, InferenceId::BAGS_BAG_MAKE);
-  Node same = d_nm->mkNode(Kind::EQUAL, e, x);
-  Node geq = d_nm->mkNode(Kind::GEQ, c, d_one);
-  Node andNode = same.andNode(geq);
-  Node skolem = registerAndAssertSkolemLemma(n);
-  Node count = getMultiplicityTerm(e, skolem);
-  Node equalC = d_nm->mkNode(Kind::EQUAL, count, c);
-  Node equalZero = d_nm->mkNode(Kind::EQUAL, count, d_zero);
-  Node ite = d_nm->mkNode(Kind::ITE, andNode, equalC, equalZero);
-  inferInfo.d_conclusion = ite;
-  return inferInfo;
+  return countDefinition(n, e, InferenceId::BAGS_BAG_MAKE);
 }
 
 InferInfo InferenceGenerator::bagDisequality(Node equality, Node witness)
@@ -154,7 +137,7 @@ Node InferenceGenerator::registerAndAssertSkolemLemma(Node& n)
 {
   Node skolem = d_sm->mkPurifySkolem(n);
   Node lemma = n.eqNode(skolem);
-  d_im->addPendingLemma(lemma, InferenceId::BAGS_SKOLEM);
+  d_im->addPendingLemmaWithProof(lemma, InferenceId::BAGS_SKOLEM);
   Trace("bags-skolems") << "bags-skolems:  " << skolem << " = " << n
                         << std::endl;
   return skolem;
@@ -164,80 +147,28 @@ InferInfo InferenceGenerator::empty(Node n, Node e)
 {
   Assert(n.getKind() == Kind::BAG_EMPTY);
   AssertEqual(e.getType(), n.getType().getBagElementType());
-
-  InferInfo inferInfo(d_im, InferenceId::BAGS_EMPTY);
-  Node skolem = registerAndAssertSkolemLemma(n);
-  Node count = getMultiplicityTerm(e, skolem);
-
-  Node equal = count.eqNode(d_zero);
-  inferInfo.d_conclusion = equal;
-  return inferInfo;
+  return countDefinition(n, e, InferenceId::BAGS_EMPTY);
 }
 
 InferInfo InferenceGenerator::unionDisjoint(Node n, Node e)
 {
   Assert(n.getKind() == Kind::BAG_UNION_DISJOINT && n[0].getType().isBag());
   AssertEqual(e.getType(), n[0].getType().getBagElementType());
-
-  Node A = n[0];
-  Node B = n[1];
-  InferInfo inferInfo(d_im, InferenceId::BAGS_UNION_DISJOINT);
-
-  Node countA = getMultiplicityTerm(e, A);
-  Node countB = getMultiplicityTerm(e, B);
-
-  Node skolem = registerAndAssertSkolemLemma(n);
-  Node count = getMultiplicityTerm(e, skolem);
-
-  Node sum = d_nm->mkNode(Kind::ADD, countA, countB);
-  Node equal = count.eqNode(sum);
-
-  inferInfo.d_conclusion = equal;
-  return inferInfo;
+  return countDefinition(n, e, InferenceId::BAGS_UNION_DISJOINT);
 }
 
 InferInfo InferenceGenerator::unionMax(Node n, Node e)
 {
   Assert(n.getKind() == Kind::BAG_UNION_MAX && n[0].getType().isBag());
   AssertEqual(e.getType(), n[0].getType().getBagElementType());
-
-  Node A = n[0];
-  Node B = n[1];
-  InferInfo inferInfo(d_im, InferenceId::BAGS_UNION_MAX);
-
-  Node countA = getMultiplicityTerm(e, A);
-  Node countB = getMultiplicityTerm(e, B);
-
-  Node skolem = registerAndAssertSkolemLemma(n);
-  Node count = getMultiplicityTerm(e, skolem);
-
-  Node gt = d_nm->mkNode(Kind::GT, countA, countB);
-  Node max = d_nm->mkNode(Kind::ITE, gt, countA, countB);
-  Node equal = count.eqNode(max);
-
-  inferInfo.d_conclusion = equal;
-  return inferInfo;
+  return countDefinition(n, e, InferenceId::BAGS_UNION_MAX);
 }
 
 InferInfo InferenceGenerator::intersection(Node n, Node e)
 {
   Assert(n.getKind() == Kind::BAG_INTER_MIN && n[0].getType().isBag());
   AssertEqual(e.getType(), n[0].getType().getBagElementType());
-
-  Node A = n[0];
-  Node B = n[1];
-  InferInfo inferInfo(d_im, InferenceId::BAGS_INTERSECTION_MIN);
-
-  Node countA = getMultiplicityTerm(e, A);
-  Node countB = getMultiplicityTerm(e, B);
-  Node skolem = registerAndAssertSkolemLemma(n);
-  Node count = getMultiplicityTerm(e, skolem);
-
-  Node lt = d_nm->mkNode(Kind::LT, countA, countB);
-  Node min = d_nm->mkNode(Kind::ITE, lt, countA, countB);
-  Node equal = count.eqNode(min);
-  inferInfo.d_conclusion = equal;
-  return inferInfo;
+  return countDefinition(n, e, InferenceId::BAGS_INTERSECTION_MIN);
 }
 
 InferInfo InferenceGenerator::differenceSubtract(Node n, Node e)
@@ -245,63 +176,21 @@ InferInfo InferenceGenerator::differenceSubtract(Node n, Node e)
   Assert(n.getKind() == Kind::BAG_DIFFERENCE_SUBTRACT
          && n[0].getType().isBag());
   AssertEqual(e.getType(), n[0].getType().getBagElementType());
-
-  Node A = n[0];
-  Node B = n[1];
-  InferInfo inferInfo(d_im, InferenceId::BAGS_DIFFERENCE_SUBTRACT);
-
-  Node countA = getMultiplicityTerm(e, A);
-  Node countB = getMultiplicityTerm(e, B);
-  Node skolem = registerAndAssertSkolemLemma(n);
-  Node count = getMultiplicityTerm(e, skolem);
-
-  Node subtract = d_nm->mkNode(Kind::SUB, countA, countB);
-  Node gte = d_nm->mkNode(Kind::GEQ, countA, countB);
-  Node difference = d_nm->mkNode(Kind::ITE, gte, subtract, d_zero);
-  Node equal = count.eqNode(difference);
-  inferInfo.d_conclusion = equal;
-  return inferInfo;
+  return countDefinition(n, e, InferenceId::BAGS_DIFFERENCE_SUBTRACT);
 }
 
 InferInfo InferenceGenerator::differenceRemove(Node n, Node e)
 {
   Assert(n.getKind() == Kind::BAG_DIFFERENCE_REMOVE && n[0].getType().isBag());
   AssertEqual(e.getType(), n[0].getType().getBagElementType());
-
-  Node A = n[0];
-  Node B = n[1];
-  InferInfo inferInfo(d_im, InferenceId::BAGS_DIFFERENCE_REMOVE);
-
-  Node countA = getMultiplicityTerm(e, A);
-  Node countB = getMultiplicityTerm(e, B);
-
-  Node skolem = registerAndAssertSkolemLemma(n);
-  Node count = getMultiplicityTerm(e, skolem);
-
-  Node notInB = d_nm->mkNode(Kind::LEQ, countB, d_zero);
-  Node difference = d_nm->mkNode(Kind::ITE, notInB, countA, d_zero);
-  Node equal = count.eqNode(difference);
-  inferInfo.d_conclusion = equal;
-  return inferInfo;
+  return countDefinition(n, e, InferenceId::BAGS_DIFFERENCE_REMOVE);
 }
 
 InferInfo InferenceGenerator::setof(Node n, Node e)
 {
   Assert(n.getKind() == Kind::BAG_SETOF && n[0].getType().isBag());
   AssertEqual(e.getType(), n[0].getType().getBagElementType());
-
-  Node A = n[0];
-  InferInfo inferInfo(d_im, InferenceId::BAGS_SETOF);
-
-  Node countA = getMultiplicityTerm(e, A);
-  Node skolem = registerAndAssertSkolemLemma(n);
-  Node count = getMultiplicityTerm(e, skolem);
-
-  Node gte = d_nm->mkNode(Kind::GEQ, countA, d_one);
-  Node ite = d_nm->mkNode(Kind::ITE, gte, d_one, d_zero);
-  Node equal = count.eqNode(ite);
-  inferInfo.d_conclusion = equal;
-  return inferInfo;
+  return countDefinition(n, e, InferenceId::BAGS_SETOF);
 }
 
 InferInfo InferenceGenerator::cardEmpty(const std::pair<Node, Node>& pair,
@@ -377,6 +266,19 @@ Node InferenceGenerator::getMultiplicityTerm(Node element, Node bag)
 {
   Node count = d_nm->mkNode(Kind::BAG_COUNT, element, bag);
   return count;
+}
+
+InferInfo InferenceGenerator::countDefinition(Node n, Node e, InferenceId id)
+{
+  InferInfo inferInfo(d_im, id);
+  // the multiplicity of e in n, in terms of the multiplicities of e in the
+  // children of n, which is the conclusion of ProofRule::BAGS_COUNT_DEF
+  Node def = BagsUtils::mkCountDef(d_nm, getMultiplicityTerm(e, n));
+  Assert(!def.isNull());
+  Node skolem = registerAndAssertSkolemLemma(n);
+  Node count = getMultiplicityTerm(e, skolem);
+  inferInfo.d_conclusion = count.eqNode(def);
+  return inferInfo;
 }
 
 std::tuple<InferInfo, Node, Node> InferenceGenerator::mapDown(Node n, Node e)
@@ -466,6 +368,16 @@ std::tuple<InferInfo, Node, Node> InferenceGenerator::mapDown(Node n, Node e)
   return std::tuple(inferInfo, uf, size);
 }
 
+Node InferenceGenerator::mkApplyFunction(const Node& f, const Node& x)
+{
+  Node lambda = uf::FunctionConst::getDefinition(f);
+  if (lambda.isNull())
+  {
+    return d_nm->mkNode(Kind::APPLY_UF, f, x);
+  }
+  return rewrite(d_nm->mkNode(Kind::APPLY_UF, lambda, x));
+}
+
 InferInfo InferenceGenerator::mapDownInjective(Node n, Node y)
 {
   Assert(n.getKind() == Kind::BAG_MAP && n[1].getType().isBag());
@@ -477,6 +389,30 @@ InferInfo InferenceGenerator::mapDownInjective(Node n, Node y)
 
   Node f = n[0];
   Node A = n[1];
+  // Skip y if some element x of A is already known to map to y.
+  //
+  // Since f is injective, x is then the only preimage of y, so the skolem
+  // below would be equal to x and the inference it is used in would restate
+  // a constraint mapUpInjective already generates for x. This is sound only
+  // because f is injective: for an arbitrary f the multiplicity of y in
+  // (bag.map f A) is the sum of the multiplicities of its whole preimage, so
+  // a single witness does not discharge it.
+  bool preimageFound = false;
+  const std::set<Node>& aElements = d_state->getElements(A);
+  for (const Node& x : aElements)
+  {
+    if (d_state->areEqual(mkApplyFunction(f, x), y))
+    {
+      preimageFound = true;
+      break;
+    }
+  }
+  if (preimageFound)
+  {
+    inferInfo.d_conclusion = d_true;
+    return inferInfo;
+  }
+
   // declare a fresh skolem of type T
   Node x =
       d_sm->mkSkolemFunction(SkolemId::BAGS_MAP_PREIMAGE_INJECTIVE, {f, A, y});
@@ -485,17 +421,39 @@ InferInfo InferenceGenerator::mapDownInjective(Node n, Node y)
   Node countY = getMultiplicityTerm(y, mapSkolem);
   Node countX = getMultiplicityTerm(x, A);
 
-  Node f_x = d_nm->mkNode(Kind::APPLY_UF, f, x);
+  Node f_x = mkApplyFunction(f, x);
   Node y_equals_f_x = y.eqNode(f_x);
-  Node member = d_nm->mkNode(Kind::GEQ, countY, d_one);
-  inferInfo.d_premises.push_back(member);
 
-  Node count_x_equals_count_y = countX.eqNode(countY);
-  Node conclusion = y_equals_f_x.andNode(count_x_equals_count_y);
-  inferInfo.d_conclusion = conclusion;
+  // Since f is injective, x is the only candidate preimage of y. So the
+  // multiplicity of y in (bag.map f A) is the multiplicity of x in A when x is
+  // a preimage of y, and zero otherwise. Stating this as an equality, rather
+  // than only constraining the case (>= (bag.count y skolem) 1), lets the
+  // multiplicity of y be propagated directly.
+  Node ite = d_nm->mkNode(Kind::ITE, y_equals_f_x, countX, d_zero);
+  inferInfo.d_conclusion = countY.eqNode(ite);
 
   Trace("bags::InferenceGenerator::mapDown")
       << "conclusion: " << inferInfo.d_conclusion << std::endl;
+  return inferInfo;
+}
+
+InferInfo InferenceGenerator::mapUpInjective(Node n, Node x)
+{
+  Assert(n.getKind() == Kind::BAG_MAP && n[1].getType().isBag());
+  Assert(n[0].getType().isFunction()
+         && n[0].getType().getArgTypes().size() == 1);
+
+  InferInfo inferInfo(d_im, InferenceId::BAGS_MAP_UP_INJECTIVE);
+  Node f = n[0];
+  Node A = n[1];
+
+  Node countA = getMultiplicityTerm(x, A);
+  registerCountTerm(countA);
+  Node f_x = mkApplyFunction(f, x);
+  Node mapSkolem = registerAndAssertSkolemLemma(n);
+  Node countN = getMultiplicityTerm(f_x, mapSkolem);
+  registerCountTerm(countN);
+  inferInfo.d_conclusion = countA.eqNode(countN);
   return inferInfo;
 }
 
@@ -511,7 +469,7 @@ InferInfo InferenceGenerator::mapUp1(Node n, Node x)
 
   Node countA = getMultiplicityTerm(x, A);
   registerCountTerm(countA);
-  Node f_x = d_nm->mkNode(Kind::APPLY_UF, f, x);
+  Node f_x = BagsUtils::mkApply(d_nm, f, x);
   Node mapSkolem = registerAndAssertSkolemLemma(n);
   Node countN = getMultiplicityTerm(f_x, mapSkolem);
   registerCountTerm(countN);
@@ -563,7 +521,7 @@ InferInfo InferenceGenerator::filterDown(Node n, Node e)
   Node count = getMultiplicityTerm(e, skolem);
 
   Node member = d_nm->mkNode(Kind::GEQ, count, d_one);
-  Node pOfe = d_nm->mkNode(Kind::APPLY_UF, P, e);
+  Node pOfe = BagsUtils::mkApply(d_nm, P, e);
   Node equal = count.eqNode(countA);
 
   inferInfo.d_conclusion = pOfe.andNode(equal);
@@ -585,7 +543,7 @@ InferInfo InferenceGenerator::filterUp(Node n, Node e)
   Node count = getMultiplicityTerm(e, skolem);
 
   Node member = d_nm->mkNode(Kind::GEQ, countA, d_one);
-  Node pOfe = d_nm->mkNode(Kind::APPLY_UF, P, e);
+  Node pOfe = BagsUtils::mkApply(d_nm, P, e);
   Node equal = count.eqNode(countA);
   Node included = pOfe.andNode(equal);
   Node equalZero = count.eqNode(d_zero);
@@ -734,7 +692,7 @@ InferInfo InferenceGenerator::joinDown(Node n, Node e)
   return inferInfo;
 }
 
-InferInfo InferenceGenerator::groupNotEmpty(Node n)
+InferInfo InferenceGenerator::groupEmpty(Node n)
 {
   Assert(n.getKind() == Kind::TABLE_GROUP);
 
@@ -742,13 +700,11 @@ InferInfo InferenceGenerator::groupNotEmpty(Node n)
   Node A = n[0];
   Node emptyPart = d_nm->mkConst(EmptyBag(A.getType()));
   Node skolem = registerAndAssertSkolemLemma(n);
-  InferInfo inferInfo(d_im, InferenceId::TABLES_GROUP_NOT_EMPTY);
+  InferInfo inferInfo(d_im, InferenceId::TABLES_GROUP_EMPTY);
   Node A_isEmpty = A.eqNode(emptyPart);
   inferInfo.d_premises.push_back(A_isEmpty);
-  Node singleton = d_nm->mkNode(Kind::BAG_MAKE, emptyPart, d_one);
-  Node groupIsSingleton = skolem.eqNode(singleton);
-
-  inferInfo.d_conclusion = groupIsSingleton;
+  // an empty table has no parts
+  inferInfo.d_conclusion = skolem.eqNode(d_nm->mkConst(EmptyBag(bagType)));
   return inferInfo;
 }
 

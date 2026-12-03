@@ -21,6 +21,7 @@
 #include "context/cdlist.h"
 #include "expr/attribute.h"
 #include "expr/node_trie.h"
+#include "proof/eager_proof_generator.h"
 #include "theory/care_pair_argument_callback.h"
 #include "theory/datatypes/datatypes_rewriter.h"
 #include "theory/datatypes/inference_manager.h"
@@ -80,7 +81,14 @@ class TheoryDatatypes : public Theory
    public:
     EqcInfo(context::Context* c);
     ~EqcInfo() {}
-    // whether we have instantiatied this eqc
+    /**
+     * Whether we have instantiated this eqc, that is, whether the inference
+     * computed by the instantiate rule for this eqc was sent. Note this is set
+     * when that inference is sent (see TheoryDatatypes::notifyInstantiate) and
+     * not when it is computed, since the latter may be discarded before being
+     * sent, which would leave this field set for an eqc that never receives a
+     * constructor.
+     */
     context::CDO<bool> d_inst;
     // constructor equal to this eqc
     context::CDO<Node> d_constructor;
@@ -201,6 +209,14 @@ class TheoryDatatypes : public Theory
   void conflict(TNode a, TNode b);
   /** explain */
   TrustNode explain(TNode literal) override;
+  /**
+   * Called when the inference computed by the instantiate rule for the
+   * equivalence class containing t is sent, which marks that equivalence class
+   * as instantiated. This is called by our inference manager, and *not* by
+   * instantiate below, so that an equivalence class is never marked as
+   * instantiated based on an inference that was discarded before being sent.
+   */
+  void notifyInstantiate(TNode t);
   /** called when a new equivalance class is created */
   void eqNotifyNewClass(TNode t);
   /** called when two equivalance classes have merged */
@@ -310,6 +326,8 @@ class TheoryDatatypes : public Theory
   DatatypesProofRuleChecker d_checker;
   /** The care pair argument callback, used for theory combination */
   CarePairArgumentCallback d_cpacb;
+  /** Proves the expansion of nullable.lift, if proofs are enabled */
+  std::unique_ptr<EagerProofGenerator> d_epg;
 }; /* class TheoryDatatypes */
 
 }  // namespace datatypes

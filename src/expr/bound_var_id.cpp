@@ -26,6 +26,10 @@ const char* toString(BoundVarId id)
     case BoundVarId::ARRAYS_EQ_RANGE: return "ARRAYS_EQ_RANGE";
     case BoundVarId::BAGS_FIRST_INDEX: return "BAGS_FIRST_INDEX";
     case BoundVarId::BAGS_SECOND_INDEX: return "BAGS_SECOND_INDEX";
+    case BoundVarId::BAGS_TABLE_PROJECT_ELEMENT:
+      return "BAGS_TABLE_PROJECT_ELEMENT";
+    case BoundVarId::BAGS_INJECTIVE_FIRST: return "BAGS_INJECTIVE_FIRST";
+    case BoundVarId::BAGS_INJECTIVE_SECOND: return "BAGS_INJECTIVE_SECOND";
     case BoundVarId::SETS_FIRST_INDEX: return "SETS_FIRST_INDEX";
     case BoundVarId::STRINGS_RE_ELIM_CONCAT_INDEX:
       return "STRINGS_RE_ELIM_CONCAT_INDEX";
@@ -44,6 +48,7 @@ const char* toString(BoundVarId id)
     case BoundVarId::QUANT_REW_MINISCOPE: return "QUANT_REW_MINISCOPE";
     case BoundVarId::QUANT_REW_PRENEX: return "QUANT_REW_PRENEX";
     case BoundVarId::QUANT_SYGUS_BUILTIN_FV: return "QUANT_SYGUS_BUILTIN_FV";
+    case BoundVarId::TERM_CANONIZE: return "TERM_CANONIZE";
     case BoundVarId::VALID_WITNESS_VAR: return "VALID_WITNESS_VAR";
     default: return "?";
   }

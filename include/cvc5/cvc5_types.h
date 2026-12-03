@@ -53,7 +53,7 @@ enum ENUM(UnknownExplanation)
   EVALUE(RESOURCEOUT),
   /** Memory limit reached. */
   EVALUE(MEMOUT),
-  /** Solver was interrupted. */
+  /** Solver was interrupted (e.g., via a terminator). */
   EVALUE(INTERRUPTED),
   /** Unsupported feature encountered. */
   EVALUE(UNSUPPORTED),
@@ -475,8 +475,6 @@ enum ENUM(ProofFormat)
   EVALUE(NONE) = 0,
   /** Output DOT proof. */
   EVALUE(DOT),
-  /** Output LFSC proof. */
-  EVALUE(LFSC),
   /** Output Alethe proof. */
   EVALUE(ALETHE),
   /** Output Cooperating Proof Calculus proof based on Eunoia signatures. */
@@ -679,7 +677,7 @@ namespace cvc5::modes {
 #endif
 
 /**
- * The different reasons for returning an "unknown" result.
+ * The input languages supported by the parser.
  */
 enum ENUM(InputLanguage)
 {

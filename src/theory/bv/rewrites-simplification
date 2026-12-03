@@ -1,6 +1,8 @@
 ; -- Simplification Rules --
 
 (define-rule bv-ite-equal-children ((c (_ BitVec 1)) (x ?BitVec)) (bvite c x x) x)
+(define-rule bv-ite-const-cond-1 ((t ?BitVec) (e ?BitVec)) (bvite (@bv 1 1) t e) t)
+(define-rule bv-ite-const-cond-2 ((t ?BitVec) (e ?BitVec)) (bvite (@bv 0 1) t e) e)
 (define-rule bv-ite-const-children-1 (
     (c (_ BitVec 1))
   )
@@ -115,7 +117,7 @@
   ))
 (define-cond-rule bv-ashr-by-const-2
   ((x ?BitVec) (amount Int) (sz Int) (nm1 Int) (rn Int))
-  (and (>= amount (@bvsize x)) (= nm1 (- (@bvsize x) 1)) (= rn (@bvsize x)))
+  (and (>= amount (@bvsize x)) (< amount (int.pow2 (@bvsize x))) (= nm1 (- (@bvsize x) 1)) (= rn (@bvsize x)))
   (bvashr x (@bv amount sz))
   (repeat rn (extract nm1 nm1 x)))
 
@@ -339,7 +341,14 @@
     (x0n (ite (= x1i 0) x1in (- x1in (+ 1 (int.log2 x1i)))))
     (y0n (ite (= y1i 0) y1in (- y1in (+ 1 (int.log2 y1i)))))
   )
-  (and (> n 64) (<= (- (* 2 n) (+ x0n y0n)) low) (= w (+ 1 (- high low))))
+  (and
+    (> n 64)
+    (>= x1i 0)
+    (< x1i (int.pow2 x1in))
+    (>= y1i 0)
+    (< y1i (int.pow2 y1in))
+    (<= (- (* 2 n) (+ x0n y0n)) low)
+    (= w (+ 1 (- high low))))
   (extract high low (bvmul
     (concat (@bv x1i x1in) x2)
     (concat (@bv y1i y1in) y2)))
@@ -450,30 +459,6 @@
   (= (@bv c nm) (sign_extend m x))
   (and
     (or (= chi (@bv 0 mp1)) (= chi (bvnot (@bv 0 mp1))))
-    (= x clo)))
-(define-cond-rule bv-zero-extend-eq-const-1
-  ((x ?BitVec) (m Int) (c Int) (nm Int) (nm1 Int) (nmm1 Int))
-  (def
-    (n (@bvsize x))
-    (clo (extract nm1 0 (@bv c nm)))
-    (chi (extract nmm1 nm1 (@bv c nm)))
-  )
-  (and (= nm1 (- n 1)) (= nmm1 (- nm 1)))
-  (= (zero_extend m x) (@bv c nm))
-  (and
-    (= chi (@bv 0 m))
-    (= x clo)))
-(define-cond-rule bv-zero-extend-eq-const-2
-  ((x ?BitVec) (m Int) (c Int) (nm Int) (nm1 Int) (nmm1 Int))
-  (def
-    (n (@bvsize x))
-    (clo (extract nm1 0 (@bv c nm)))
-    (chi (extract nmm1 nm1 (@bv c nm)))
-  )
-  (and (= nm1 (- n 1)) (= nmm1 (- nm 1)))
-  (= (@bv c nm) (zero_extend m x))
-  (and
-    (= chi (@bv 0 m))
     (= x clo)))
 
 (define-cond-rule bv-zero-extend-ult-const-1
