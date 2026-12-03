@@ -66,12 +66,57 @@ InstMatchGeneratorSimple::InstMatchGeneratorSimple(Env& env,
   }
   TermDb* tdb = d_treg.getTermDatabase();
   d_op = tdb->getMatchOperator(d_match_pattern);
+  for (size_t i = 0, nchild = d_match_pattern.getNumChildren(); i < nchild; i++)
+  {
+    if (d_match_pattern[i].getKind() != Kind::INST_CONSTANT
+        || d_var_num[i] == -1)
+    {
+      d_lastGround = static_cast<int64_t>(i);
+    }
+  }
+  d_checkViable = options().quantifiers.ematchArgIndex >= 3 && d_lastGround > 0;
+  d_groundReps.resize(d_match_pattern.getNumChildren());
+}
+
+bool InstMatchGeneratorSimple::isViable(TNodeTrie* tat, size_t argIndex)
+{
+  if (static_cast<int64_t>(argIndex) > d_lastGround)
+  {
+    return true;
+  }
+  if (d_match_pattern[argIndex].getKind() == Kind::INST_CONSTANT
+      && d_var_num[argIndex] != -1)
+  {
+    for (std::pair<const TNode, TNodeTrie>& tt : tat->d_data)
+    {
+      if (isViable(&tt.second, argIndex + 1))
+      {
+        return true;
+      }
+    }
+    return false;
+  }
+  std::map<TNode, TNodeTrie>::iterator it =
+      tat->d_data.find(d_groundReps[argIndex]);
+  return it != tat->d_data.end() && isViable(&it->second, argIndex + 1);
 }
 
 void InstMatchGeneratorSimple::resetInstantiationRound() {}
 uint64_t InstMatchGeneratorSimple::addInstantiations(InstMatch& m)
 {
   uint64_t addedLemmas = 0;
+  if (d_checkViable)
+  {
+    for (size_t i = 0, nchild = d_match_pattern.getNumChildren(); i < nchild;
+         i++)
+    {
+      if (d_match_pattern[i].getKind() != Kind::INST_CONSTANT
+          || d_var_num[i] == -1)
+      {
+        d_groundReps[i] = d_qstate.getRepresentative(d_match_pattern[i]);
+      }
+    }
+  }
   TNodeTrie* tat;
   TermDb* tdb = d_treg.getTermDatabase();
   if (d_eqc.isNull())
@@ -158,8 +203,15 @@ void InstMatchGeneratorSimple::addInstantiations(InstMatch& m,
     int v = d_var_num[argIndex];
     if (v != -1)
     {
+      bool checkViable =
+          d_checkViable && static_cast<int64_t>(argIndex) < d_lastGround;
       for (std::pair<const TNode, TNodeTrie>& tt : tat->d_data)
       {
+        if (checkViable && !isViable(&tt.second, argIndex + 1))
+        {
+          // no match below this entry, skip binding the variable
+          continue;
+        }
         Node t = tt.first;
         // using representatives, just check if equal
         Assert(t.getType() == d_match_pattern_arg_types[argIndex]);

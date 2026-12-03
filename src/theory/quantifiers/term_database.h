@@ -100,6 +100,34 @@ class TermDb : public QuantifiersUtil
   Node getGroundTerm(TNode f, size_t i) const;
   /** Get ground term list */
   DbList* getGroundTermList(TNode f) const;
+  /**
+   * Argument index for E-matching (option ematchArgIndex). For operator op
+   * and argument position pos, maps the representative of the pos^th argument
+   * of each term in getGroundTermList(op) to the (increasing) positions of
+   * those terms in that list. The index contains all terms of the list (no
+   * filtering by relevance or congruence), so iterating a filtered list and
+   * applying the usual candidate checks visits the same terms, in the same
+   * order, as iterating the full list and skipping the terms whose argument
+   * does not have the given representative. Built lazily, cleared on reset
+   * (the equality engine and the term lists do not change during a round).
+   */
+  struct ArgIndex
+  {
+    size_t d_size = 0;
+    std::unordered_map<TNode, std::vector<uint32_t>> d_map;
+    /** the list for representative r, or nullptr */
+    const std::vector<uint32_t>* find(TNode r) const
+    {
+      auto it = d_map.find(r);
+      return it == d_map.end() ? nullptr : &it->second;
+    }
+  };
+  const ArgIndex* getArgIndex(TNode op, size_t pos);
+  /**
+   * The set of representatives of the terms in getGroundTermList(op), as a
+   * map from representative to one term (cleared on reset).
+   */
+  const std::unordered_map<TNode, TNode>* getOpReps(TNode op);
   /** get num type terms
    * Get the number of ground terms of tn that have been added to the database
    */
@@ -260,6 +288,10 @@ class TermDb : public QuantifiersUtil
   /** map from operators to trie */
   std::map<Node, TNodeTrie> d_func_map_trie;
   std::map<Node, TNodeTrie> d_func_map_eqc_trie;
+  /** argument indices, see getArgIndex */
+  std::map<std::pair<Node, size_t>, ArgIndex> d_argIndex;
+  /** representatives of operator lists, see getOpReps */
+  std::map<Node, std::pair<size_t, std::unordered_map<TNode, TNode>>> d_opReps;
   /**
    * Mapping from operators to their representative relevant domains. The
    * size of the range is equal to the arity of the domain symbol. The

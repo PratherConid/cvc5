@@ -12,6 +12,11 @@
 
 #include "theory/quantifiers/ematching/inst_match_generator.h"
 
+#include <algorithm>
+#include <limits>
+#include <typeinfo>
+#include <unordered_set>
+
 #include "expr/dtype_cons.h"
 #include "options/quantifiers_options.h"
 #include "theory/datatypes/theory_datatypes_utils.h"
@@ -287,6 +292,13 @@ void InstMatchGenerator::initialize(Node q,
   Trace("inst-match-gen") << "Candidate generator is "
                           << (d_cg != nullptr ? d_cg->identify() : "null")
                           << std::endl;
+  d_argIndexMode = options().quantifiers.ematchArgIndex;
+  if (d_argIndexMode > 0 && d_cg != nullptr
+      && typeid(*d_cg) == typeid(CandidateGeneratorQE)
+      && !logicInfo().isHigherOrder())
+  {
+    d_cgq = static_cast<CandidateGeneratorQE*>(d_cg);
+  }
   gens.insert(gens.end(), d_children.begin(), d_children.end());
 }
 
@@ -470,6 +482,295 @@ int InstMatchGenerator::continueNextMatch(InstMatch& m)
   return 1;
 }
 
+bool InstMatchGenerator::getChildViableReps(size_t ci,
+                                            InstMatch& m,
+                                            std::vector<TNode>& reps)
+{
+  InstMatchGenerator* c = d_children[ci];
+  if (typeid(*c) != typeid(InstMatchGenerator) || c->d_cg == nullptr
+      || typeid(*c->d_cg) != typeid(CandidateGeneratorQE)
+      || !c->d_eq_class_rel.isNull() || c->d_pattern.getKind() == Kind::NOT
+      || c->d_match_pattern_op.isNull()
+      || c->d_match_pattern.getKind() == Kind::INST_CONSTANT)
+  {
+    return false;
+  }
+  quantifiers::TermDb* tdb = d_treg.getTermDatabase();
+  TNode g = c->d_match_pattern_op;
+  // In mode 2, the child's own constraints can be used only for the first
+  // child, which is the next generator in the chain: it is reached right
+  // after all children have been reset, before any variable is bound (the
+  // caller ensures this generator binds no variable). A later child is only
+  // reached after earlier children have bound variables.
+  bool useChildCons = d_argIndexMode >= 3 || ci == 0;
+  const std::vector<uint32_t>* best = nullptr;
+  bool hasBest = false;
+  if (useChildCons)
+  {
+    size_t bestSize = std::numeric_limits<size_t>::max();
+    bool prefixOpen = true;
+    for (size_t j = 0, n = c->d_match_pattern.getNumChildren(); j < n; j++)
+    {
+      int64_t ct = c->d_children_types[j];
+      if (ct == -2)
+      {
+        continue;
+      }
+      TNode val;
+      if (ct == -1)
+      {
+        val = c->d_match_pattern[j];
+      }
+      else
+      {
+        val = m.get(ct);
+        if (val.isNull())
+        {
+          if (d_argIndexMode < 3)
+          {
+            prefixOpen = false;
+          }
+          continue;
+        }
+      }
+      if (!prefixOpen)
+      {
+        continue;
+      }
+      const quantifiers::TermDb::ArgIndex* ai = tdb->getArgIndex(g, j);
+      if (ai == nullptr)
+      {
+        continue;
+      }
+      TNode r = d_qstate.getRepresentative(val);
+      const std::vector<uint32_t>* l = ai->find(r);
+      size_t sz = l == nullptr ? 0 : l->size();
+      if (sz < bestSize)
+      {
+        bestSize = sz;
+        best = l;
+        hasBest = true;
+      }
+    }
+  }
+  if (hasBest)
+  {
+    if (best != nullptr)
+    {
+      DbList* dbl = tdb->getGroundTermList(g);
+      Assert(dbl != nullptr);
+      std::unordered_set<TNode> seen;
+      for (uint32_t k : *best)
+      {
+        if (k >= dbl->d_list.size())
+        {
+          continue;
+        }
+        TNode r = d_qstate.getRepresentative(dbl->d_list[k]);
+        if (seen.insert(r).second)
+        {
+          reps.push_back(r);
+        }
+      }
+    }
+    return true;
+  }
+  // no constraint: the child can only match in classes containing g-terms
+  const std::unordered_map<TNode, TNode>* opr = tdb->getOpReps(g);
+  if (opr != nullptr)
+  {
+    for (const std::pair<const TNode, TNode>& p : *opr)
+    {
+      reps.push_back(p.first);
+    }
+  }
+  return true;
+}
+
+bool InstMatchGenerator::computeFilter(
+    InstMatch& m,
+    std::vector<const std::vector<uint32_t>*>& lists,
+    size_t& pos,
+    std::vector<TNode>& key)
+{
+  static const std::vector<uint32_t> s_empty;
+  quantifiers::TermDb* tdb = d_treg.getTermDatabase();
+  size_t n = d_match_pattern.getNumChildren();
+  bool anyUnbound = false;
+  for (size_t i = 0; i < n; i++)
+  {
+    int64_t ct = d_children_types[i];
+    if (ct >= 0 && m.get(ct).isNull())
+    {
+      anyUnbound = true;
+    }
+  }
+  size_t bestSize = std::numeric_limits<size_t>::max();
+  bool found = false;
+  bool prefixOpen = true;
+  size_t childIdx = 0;
+  std::vector<TNode> reps;
+  std::vector<const std::vector<uint32_t>*> ls;
+  for (size_t i = 0; i < n; i++)
+  {
+    int64_t ct = d_children_types[i];
+    if (ct == -2)
+    {
+      size_t ci = childIdx++;
+      Assert(ci < d_children.size() && d_children_index[ci] == i);
+      // children are reset after all variables of this pattern are bound
+      // (and after the relational binding, if any)
+      if (d_argIndexMode < 2
+          || (d_argIndexMode < 3 && (anyUnbound || !d_eq_class_rel.isNull())))
+      {
+        continue;
+      }
+      reps.clear();
+      if (!getChildViableReps(ci, m, reps))
+      {
+        continue;
+      }
+      const quantifiers::TermDb::ArgIndex* ai =
+          tdb->getArgIndex(d_match_pattern_op, i);
+      if (ai == nullptr)
+      {
+        continue;
+      }
+      ls.clear();
+      size_t tot = 0;
+      for (TNode r : reps)
+      {
+        const std::vector<uint32_t>* l = ai->find(r);
+        if (l != nullptr)
+        {
+          ls.push_back(l);
+          tot += l->size();
+        }
+      }
+      if (tot < bestSize)
+      {
+        bestSize = tot;
+        found = true;
+        pos = i;
+        key = reps;
+        lists = ls;
+        if (lists.empty())
+        {
+          lists.push_back(&s_empty);
+        }
+      }
+      continue;
+    }
+    TNode val;
+    if (ct == -1)
+    {
+      val = d_match_pattern[i];
+    }
+    else
+    {
+      val = m.get(ct);
+      if (val.isNull())
+      {
+        if (d_argIndexMode < 3)
+        {
+          // binding this variable comes first in getMatch
+          prefixOpen = false;
+        }
+        continue;
+      }
+    }
+    if (!prefixOpen)
+    {
+      continue;
+    }
+    const quantifiers::TermDb::ArgIndex* ai =
+        tdb->getArgIndex(d_match_pattern_op, i);
+    if (ai == nullptr)
+    {
+      continue;
+    }
+    TNode r = d_qstate.getRepresentative(val);
+    const std::vector<uint32_t>* l = ai->find(r);
+    size_t sz = l == nullptr ? 0 : l->size();
+    if (sz < bestSize)
+    {
+      bestSize = sz;
+      found = true;
+      pos = i;
+      key.clear();
+      key.push_back(r);
+      lists.clear();
+      lists.push_back(l == nullptr ? &s_empty : l);
+    }
+  }
+  if (found)
+  {
+    // only worth it if it is selective
+    DbList* dbl = tdb->getGroundTermList(d_match_pattern_op);
+    if (dbl != nullptr && 2 * bestSize >= dbl->d_list.size())
+    {
+      return false;
+    }
+  }
+  return found;
+}
+
+void InstMatchGenerator::applyFilter(InstMatch& m, Node& t)
+{
+  if (!d_cgq->canFilter())
+  {
+    return;
+  }
+  if (d_streamFresh)
+  {
+    d_streamFresh = false;
+    std::vector<const std::vector<uint32_t>*> lists;
+    size_t pos = 0;
+    std::vector<TNode> key;
+    if (!computeFilter(m, lists, pos, key))
+    {
+      return;
+    }
+    d_filterPos = pos;
+    d_filterKey = key;
+    // the preemptively computed first candidate t is at position
+    // getTermIter()-1; the filter continues after it
+    d_cgq->setFilter(lists);
+    if (!t.isNull())
+    {
+      size_t k = d_cgq->getTermIter() - 1;
+      bool in = false;
+      for (const std::vector<uint32_t>* l : lists)
+      {
+        if (std::binary_search(l->begin(), l->end(), static_cast<uint32_t>(k)))
+        {
+          in = true;
+          break;
+        }
+      }
+      if (!in)
+      {
+        // t fails the constraint, as all skipped candidates do
+        t = d_cgq->getNextCandidate();
+      }
+    }
+    return;
+  }
+  if (d_cgq->hasFilter())
+  {
+    // the filter depends on m; check that it is unchanged
+    std::vector<const std::vector<uint32_t>*> lists;
+    size_t pos = 0;
+    std::vector<TNode> key;
+    if (!computeFilter(m, lists, pos, key) || pos != d_filterPos
+        || key != d_filterKey)
+    {
+      // not expected; continue unfiltered from the current position
+      d_cgq->clearFilter();
+    }
+  }
+}
+
 /** reset instantiation round */
 void InstMatchGenerator::resetInstantiationRound()
 {
@@ -513,6 +814,7 @@ bool InstMatchGenerator::reset(Node eqc)
   // terms, and t is a ground term just look in equivalence class of the RHS
   d_cg->reset(d_eq_class);
   d_needsReset = false;
+  d_streamFresh = true;
 
   // generate the first candidate preemptively
   d_curr_first_candidate = Node::null();
@@ -545,6 +847,10 @@ int InstMatchGenerator::getNextMatch(InstMatch& m)
                     << " in eq class " << d_eq_class << std::endl;
   int success = -1;
   Node t = d_curr_first_candidate;
+  if (d_cgq != nullptr)
+  {
+    applyFilter(m, t);
+  }
   do
   {
     Trace("matching-debug2") << "Matching candidate : " << t << std::endl;

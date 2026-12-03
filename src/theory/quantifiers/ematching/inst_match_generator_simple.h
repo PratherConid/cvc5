@@ -82,6 +82,16 @@ class InstMatchGeneratorSimple : public IMGenerator
    * child is not a variable.
    */
   std::map<size_t, int> d_var_num;
+  /**
+   * Option ematchArgIndex >= 3: before binding a variable to an entry of the
+   * term index, check that the entry's subtrie has a path for the ground
+   * arguments at later positions. d_lastGround is the last such position
+   * (-1 if none), d_groundReps their representatives (per call).
+   */
+  bool d_checkViable = false;
+  int64_t d_lastGround = -1;
+  std::vector<TNode> d_groundReps;
+  bool isViable(TNodeTrie* tat, size_t argIndex);
   /** add instantiations, helper function.
    *
    * @param m the current match we are building,

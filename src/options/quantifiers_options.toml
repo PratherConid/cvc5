@@ -384,6 +384,14 @@ name   = "Quantifiers"
   help       = "caching version of multi triggers"
 
 [[option]]
+  name       = "ematchArgIndex"
+  category   = "expert"
+  long       = "ematch-arg-index=N"
+  type       = "int64_t"
+  default    = "3"
+  help       = "use an index on term arguments to filter E-matching candidates: 0 off, 1 by ground and bound arguments, 2 also by nested patterns, 3 also skip variable bindings that a later argument rules out"
+
+[[option]]
   name       = "multiTriggerLinear"
   category   = "regular"
   long       = "multi-trigger-linear"

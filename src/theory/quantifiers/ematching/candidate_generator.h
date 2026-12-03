@@ -113,6 +113,23 @@ class CandidateGeneratorQE : public CandidateGenerator
   }
   /** Identify this generator (for debugging, etc..) */
   std::string identify() const override { return "CandidateGeneratorQE"; }
+  /**
+   * Argument-index support (option ematchArgIndex > 0, first-order only).
+   * In db mode the term list of d_op is iterated in place (no copy). A filter
+   * restricts the remaining iteration (from the current position on) to the
+   * given positions of the term list (each list sorted increasingly; lists
+   * pairwise disjoint). Terms not in the filter are skipped, the others get
+   * the usual checks, in the original order.
+   */
+  bool canFilter() const { return d_mode == cand_term_db && d_dbl != nullptr; }
+  /** set the filter; lists are positions into the term list of d_op */
+  void setFilter(const std::vector<const std::vector<uint32_t>*>& lists);
+  /** remove the filter, continuing over the full list */
+  void clearFilter() { d_flist = nullptr; }
+  /** whether a filter is set */
+  bool hasFilter() const { return d_flist != nullptr; }
+  /** position (in the term list) of the last returned candidate + 1 */
+  size_t getTermIter() const { return d_termIter; }
 
  protected:
   /** reset this class for matching operator op in equivalence class eqc */
@@ -137,6 +154,16 @@ class CandidateGeneratorQE : public CandidateGenerator
   size_t d_termIter;
   /** the ground terms to consider (for cand_term_db) */
   std::vector<Node> d_termIterList;
+  /** the term list iterated in place (ematchArgIndex > 0), or nullptr */
+  DbList* d_dbl = nullptr;
+  /** its size when reset */
+  size_t d_dblSize = 0;
+  /** the current filter (positions into d_dbl), or nullptr */
+  const std::vector<uint32_t>* d_flist = nullptr;
+  /** storage for merged filters */
+  std::vector<uint32_t> d_fmerged;
+  /** current index into d_flist */
+  size_t d_fiter = 0;
   /** the current equivalence class */
   Node d_eqc;
   /** candidate generation modes */

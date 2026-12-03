@@ -696,8 +696,67 @@ void TermDb::setHasTerm(Node n)
 
 void TermDb::presolve() {}
 
+const TermDb::ArgIndex* TermDb::getArgIndex(TNode op, size_t pos)
+{
+  DbList* dbl = getGroundTermList(op);
+  if (dbl == nullptr)
+  {
+    return nullptr;
+  }
+  size_t sz = dbl->d_list.size();
+  std::pair<Node, size_t> key(op, pos);
+  std::map<std::pair<Node, size_t>, ArgIndex>::iterator it =
+      d_argIndex.find(key);
+  if (it != d_argIndex.end() && it->second.d_size == sz)
+  {
+    return &it->second;
+  }
+  ArgIndex& ai = d_argIndex[key];
+  ai.d_map.clear();
+  ai.d_size = sz;
+  for (size_t k = 0; k < sz; k++)
+  {
+    const Node& n = dbl->d_list[k];
+    if (pos >= n.getNumChildren())
+    {
+      continue;
+    }
+    TNode r = d_qstate.getRepresentative(n[pos]);
+    ai.d_map[r].push_back(static_cast<uint32_t>(k));
+  }
+  return &ai;
+}
+
+const std::unordered_map<TNode, TNode>* TermDb::getOpReps(TNode op)
+{
+  DbList* dbl = getGroundTermList(op);
+  if (dbl == nullptr)
+  {
+    return nullptr;
+  }
+  size_t sz = dbl->d_list.size();
+  auto it = d_opReps.find(op);
+  if (it != d_opReps.end() && it->second.first == sz)
+  {
+    return &it->second.second;
+  }
+  auto& e = d_opReps[op];
+  e.first = sz;
+  e.second.clear();
+  for (size_t k = 0; k < sz; k++)
+  {
+    const Node& n = dbl->d_list[k];
+    TNode r = d_qstate.getRepresentative(n);
+    e.second.emplace(r, n);
+  }
+  return &e.second;
+}
+
 bool TermDb::reset(Theory::Effort effort)
 {
+  // The E-matching argument indices are only valid within one round.
+  d_argIndex.clear();
+  d_opReps.clear();
   if (effort == Theory::EFFORT_STANDARD)
   {
     // not used at standard effort

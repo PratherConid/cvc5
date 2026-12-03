@@ -27,6 +27,7 @@ namespace quantifiers {
 namespace inst {
 
 class CandidateGenerator;
+class CandidateGeneratorQE;
 
 /** InstMatchGenerator class
  *
@@ -313,6 +314,37 @@ class InstMatchGenerator : public IMGenerator
    * as getNextMatch.
    */
   int continueNextMatch(InstMatch& m);
+  //------------------------- argument index (option ematchArgIndex)
+  /** d_cg, if it is exactly a CandidateGeneratorQE (filterable), else null */
+  CandidateGeneratorQE* d_cgq = nullptr;
+  /** the value of option ematchArgIndex */
+  int64_t d_argIndexMode = 0;
+  /** true after reset, until the first call to getNextMatch */
+  bool d_streamFresh = false;
+  /** the key of the current filter (position, representatives) */
+  size_t d_filterPos = 0;
+  std::vector<TNode> d_filterKey;
+  /**
+   * Compute a filter for the candidates of this generator given the current
+   * match m: the lists (positions into the term list of d_match_pattern_op)
+   * of the terms that can pass the constraint at one argument position,
+   * chosen as the smallest. Returns false if no usable constraint exists.
+   * In mode 1, only constraints whose failure getMatch detects before
+   * binding any variable are used, so the skipped candidates are exactly
+   * candidates on which getMatch would fail without side effects.
+   */
+  bool computeFilter(InstMatch& m,
+                     std::vector<const std::vector<uint32_t>*>& lists,
+                     size_t& pos,
+                     std::vector<TNode>& key);
+  /**
+   * For child generator d_children[ci]: the representatives of the
+   * equivalence classes in which it can match (superset), or false if not
+   * applicable.
+   */
+  bool getChildViableReps(size_t ci, InstMatch& m, std::vector<TNode>& reps);
+  /** apply the filter at the start of getNextMatch */
+  void applyFilter(InstMatch& m, Node& t);
   /** Get inst match generator
    *
    * Gets the InstMatchGenerator that implements the

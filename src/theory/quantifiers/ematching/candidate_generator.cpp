@@ -12,6 +12,8 @@
 
 #include "theory/quantifiers/ematching/candidate_generator.h"
 
+#include <algorithm>
+
 #include "expr/dtype.h"
 #include "expr/dtype_cons.h"
 #include "options/datatypes_options.h"
@@ -105,7 +107,22 @@ void CandidateGeneratorQE::resetForOperator(Node eqc, Node op)
 bool CandidateGeneratorQE::setTermIterList()
 {
   d_termIterList.clear();
+  d_dbl = nullptr;
+  d_dblSize = 0;
+  d_flist = nullptr;
   TermDb* tdb = d_treg.getTermDatabase();
+  if (options().quantifiers.ematchArgIndex > 0 && !logicInfo().isHigherOrder())
+  {
+    // iterate the term list in place
+    DbList* dbl = tdb->getGroundTermList(d_op);
+    if (dbl != nullptr && !dbl->d_list.empty())
+    {
+      d_dbl = dbl;
+      d_dblSize = dbl->d_list.size();
+      return true;
+    }
+    return false;
+  }
   if (logicInfo().isHigherOrder())
   {
     // In the higher-order case, we use the leaves of the term index of d_op,
@@ -127,6 +144,30 @@ bool CandidateGeneratorQE::setTermIterList()
   return !d_termIterList.empty();
 }
 
+void CandidateGeneratorQE::setFilter(
+    const std::vector<const std::vector<uint32_t>*>& lists)
+{
+  Assert(canFilter());
+  if (lists.size() == 1)
+  {
+    d_flist = lists[0];
+  }
+  else
+  {
+    d_fmerged.clear();
+    for (const std::vector<uint32_t>* l : lists)
+    {
+      d_fmerged.insert(d_fmerged.end(), l->begin(), l->end());
+    }
+    std::sort(d_fmerged.begin(), d_fmerged.end());
+    d_flist = &d_fmerged;
+  }
+  // continue from the current position
+  d_fiter = static_cast<size_t>(
+      std::lower_bound(d_flist->begin(), d_flist->end(), d_termIter)
+      - d_flist->begin());
+}
+
 bool CandidateGeneratorQE::isLegalOpCandidate(const Node& n)
 {
   const Node opm = d_treg.getTermDatabase()->getMatchOperator(n);
@@ -144,7 +185,51 @@ Node CandidateGeneratorQE::getNextCandidate()
 
 Node CandidateGeneratorQE::getNextCandidateInternal()
 {
-  if (d_mode == cand_term_db)
+  if (d_mode == cand_term_db && d_dbl != nullptr)
+  {
+    // in-place iteration of the term list, possibly filtered
+    TermDb* tdb = d_treg.getTermDatabase();
+    size_t lsize = std::min(d_dblSize, d_dbl->d_list.size());
+    while (true)
+    {
+      size_t k;
+      if (d_flist != nullptr)
+      {
+        if (d_fiter >= d_flist->size())
+        {
+          d_termIter = lsize;
+          break;
+        }
+        k = (*d_flist)[d_fiter];
+        d_fiter++;
+      }
+      else
+      {
+        k = d_termIter;
+      }
+      if (k >= lsize)
+      {
+        d_termIter = lsize;
+        break;
+      }
+      d_termIter = k + 1;
+      const Node& n = d_dbl->d_list[k];
+      if (!isLegalCandidate(n) || !tdb->hasTermCurrent(n))
+      {
+        continue;
+      }
+      if (d_exclude_eqc.empty())
+      {
+        return n;
+      }
+      Node r = d_qs.getRepresentative(n);
+      if (d_exclude_eqc.find(r) == d_exclude_eqc.end())
+      {
+        return n;
+      }
+    }
+  }
+  else if (d_mode == cand_term_db)
   {
     Trace("cand-gen-qe") << "...get next candidate in tbd" << std::endl;
     // get next candidate term in the uf term database
