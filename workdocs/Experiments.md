@@ -164,3 +164,80 @@ fixed at level 0 while the search is deeper is told to the theories in the
 current context; cvc5 pops its context by decision level, so after a later
 backtrack the theories may lose a literal that CaDiCaL still treats as fixed.
 Root cause not yet confirmed.
+
+**Per-Solver Analysis: Arithmetic and Quantifiers**
+
+32 random triage benchmarks (seed 20261203, excluding the 72 used before;
+`benchProfile/solvers32/`), run on `buildNodeRC` (DIO port + `NodeValue`
+layout) with `--stats`, 300 s. Share of total time, mean (max):
+
+| solver | mean | max | outliers |
+|---|---|---|---|
+| quantifier engine | 33.6% | 59.6% | > 10% on 30 of 32; E-matching is 27.7% (57%) |
+| arithmetic | 8.7% | 46.3% | 3 benchmarks with 31–46%, all simplex pivoting |
+| UF | 8.1% | 18.7% | |
+| datatypes | 6.2% | 20.1% | |
+| theory combination | 4.6% | 18.7% | mostly the UF care graph |
+
+One agent per module analyzed the two largest; reports are in
+`benchProfile/solvers32/agents/{arith,quant}/REPORT.txt`.
+
+* **Arithmetic: expensive pivots.** On the outliers a pivot costs 1–7 ms (vs
+  < 0.26 ms elsewhere), growing over the run: on
+  `PivotBranchRefinement_v.22` from 0.62 ms (first 60 s) to 6.72 ms (last
+  150 s) while the tableau only doubles.
+  * Cause: a few entering variables occur in thousands of rows (up to
+    5,434). Columns over 1,000 rows are 8.5% of pivots but 75% of pivot time.
+    Rows stay short (median 9–14 entries), coefficients tiny (median 2 bits),
+    fill-in ≈ 0, and the pivot rule already picks the shortest column in 95%.
+  * Origin of the rows: 54–58% are equalities between shared terms that
+    theory combination asserts to arithmetic; each becomes a permanent row
+    (rows are never removed). 46–69% of rows are idle (basic, unbounded) at
+    any time, yet every pivot updates them.
+  * Two thirds of `Tableau::pivot` was GMP and `malloc` on tiny integers.
+    Prototype: integer fast paths in `Rational`/`DeltaRational` and in-place
+    row operations. Pivot time halves (same pivots, identical counters,
+    `make check` passes); −13% total on
+    `AbstractCrashAwareSystemRefinement_v.32`, −3% geomean on the 26 solved.
+  * Detaching idle rows was a net loss (rows re-attached 13–55 times each).
+  * Other opportunities: a Node-free DIO cut pipeline (25–30% on one DIO-heavy
+    benchmark); skipping literals without nonlinear terms in the nonlinear
+    extension's `getUnsatisfiedAssertions` (6–12% on 3 NIA benchmarks);
+    building the arithmetic model cache lazily (2–3%).
+* **Quantifiers: positional E-matching.** Under the benchmark options the
+  engine is E-matching on user patterns: enumerative instantiation produced
+  0 instances, conflict-based instantiation is off, and
+  `addInstantiation` costs 0.2–3%.
+  * `InstMatchGenerator::getMatch` handles arguments left to right: an
+    unbound variable is bound (an instantiation-evaluator push, ~1 µs) before
+    a later ground argument or nested pattern is checked. Multi-pattern
+    triggers join by scanning the operator's whole term list.
+  * Triggers that mention Verus' `has_type(x, T)` take 69–92% of trigger
+    time. On one benchmark, simple triggers cost 16.3M pushes for 13k
+    complete matches (`has_type x BOOL` alone: 119k pushes for 16), and
+    multi-trigger joins 232M term scans for 827 matches.
+  * Cost per round grows about with terms² while new instances per round
+    stay flat (190 → 1,392 ms per round, 1 → 53 ms per new instance).
+  * 70–99% of the instances never appear in the final proof.
+  * Prototype: a per-round argument index (operator, argument position,
+    representative) → term-list positions, used to filter candidates in their
+    original order; `--ematch-arg-index=0..3`, default 2. Mode 3 also skips
+    pushes that a later argument check would reject. `make check` passes.
+* **Measurements** (`benchProfile/solvers32/measure/`; 1 run each, configs
+  interleaved, 8 parallel). All configs gave the same answers on all 32 and
+  identical counters on the 26 solved (mode 3: except `resource::*`); no
+  timeout became solved.
+
+  | config | geomean time (26 solved) | total, solved | quantifier time, solved |
+  |---|---|---|---|
+  | `buildNodeRC` | 1.000 | 1005 s | 411 s |
+  | arithmetic fast path | 0.971 | 995 s | 416 s |
+  | argument index, mode 0 (original paths) | 0.966 | 1032 s | 429 s |
+  | argument index, mode 2 | 0.893 | 797 s (−21%) | 194 s (−53%) |
+  | argument index, mode 3 | 0.811 | 684 s (−32%) | 79 s (−81%) |
+
+  Mode 0 shows the noise level (±3%). Largest mode-3 wins: 234 → 111 s,
+  158 → 80 s, 36 → 24 s. Next quantifier targets after the index: the
+  per-round rebuild of the term index (`computeUfTerms`, 6–7% of samples),
+  `TermDb::reset` (3%), and the remaining evaluator pushes, mostly old terms
+  re-matched every round.
