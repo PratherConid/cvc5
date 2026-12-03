@@ -277,7 +277,7 @@ class CVC5_EXPORT NodeValue
   }; /* NodeValue::RefCountGuard */
 
   /** Maximum reference count possible.  Used for sticky
-   *  reference-counting.  Should be (1 << num_bits(d_rc)) - 1 */
+   *  reference-counting.  d_rc never exceeds this value. */
   static constexpr uint32_t MAX_RC =
       (static_cast<uint32_t>(1) << NBITS_REFCOUNT) - 1;
 
@@ -343,14 +343,36 @@ class CVC5_EXPORT NodeValue
     }
   }
 
+  /*
+   * Header layout (16 bytes, the same size as before):
+   *   bytes 0-4   d_id         (immutable once the node is in the pool)
+   *   byte  5     unused
+   *   bytes 6-7   d_kind       (immutable once the node is in the pool)
+   *   bytes 8-11  d_rc         (the only field written during solving)
+   *   bytes 12-15 d_nchildren
+   * The reference count deliberately does not share an 8-byte word with the
+   * id. inc()/dec() store to d_rc on every Node copy/destruction, and the id
+   * is read right afterwards by std::hash<Node> / getId() (e.g. a TNode
+   * converted to a temporary Node for a lookup in a Node-keyed table). When
+   * d_rc lived in bytes 4-7, the 32-bit store overlapped the 64-bit id load,
+   * which defeats store-to-load forwarding and stalls the load until the
+   * store has committed to the cache.
+   */
+
   /** The ID (0 is reserved for the null value) */
   uint64_t d_id : NBITS_ID;
 
-  /** The expression's reference count. */
-  uint32_t d_rc : NBITS_REFCOUNT;
+  /** Padding so that d_kind starts at a 16-bit boundary (byte 6). */
+  uint32_t : 8;
 
   /** Kind of the expression */
   uint32_t d_kind : NBITS_KIND;
+
+  /**
+   * The expression's reference count, in [0, MAX_RC]. A full word (not a
+   * bitfield) so that its stores never touch the bytes of other fields.
+   */
+  uint32_t d_rc;
 
   /** Number of children */
   uint32_t d_nchildren : NBITS_NCHILDREN;
@@ -419,8 +441,8 @@ std::ostream& operator<<(std::ostream& out, const NodeValue& nv);
 
 inline NodeValue::NodeValue(int)
     : d_id(0),
-      d_rc(MAX_RC),
       d_kind(static_cast<uint32_t>(Kind::NULL_EXPR)),
+      d_rc(MAX_RC),
       d_nchildren(0)
 {
 }
